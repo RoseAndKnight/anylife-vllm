@@ -1,0 +1,11 @@
+# Image Docker légère basée sur vllm/vllm-openai pour RunPod (zéro pip install, compatible tous datacenters)
+# Build sans Docker local via GitHub Actions -> ghcr.io/roseandknight/anylife-vllm:latest
+FROM vllm/vllm-openai:latest
+
+ENV HF_HOME=/tmp/hf_cache \
+    HF_XET_HIGH_PERFORMANCE=1
+
+COPY scripts/entrypoint_vllm.sh /usr/local/bin/entrypoint_vllm.sh
+RUN chmod +x /usr/local/bin/entrypoint_vllm.sh
+
+ENTRYPOINT ["/usr/local/bin/entrypoint_vllm.sh"]
