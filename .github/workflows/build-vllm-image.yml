@@ -27,4 +27,4 @@ jobs:
           context: ./moteur-hybride
           file: ./moteur-hybride/Dockerfile.vllm
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/anylife-vllm:latest
+          tags: ghcr.io/roseandknight/anylife-vllm:latest
