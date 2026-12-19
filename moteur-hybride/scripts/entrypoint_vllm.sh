@@ -15,12 +15,14 @@ if [ -n "${ANYLIFE_MERGED_MODEL_MANIFEST_URL:-}" ]; then
   fi
   mkdir -p "$MERGED_DIR"
   python3 - "$ANYLIFE_MERGED_MODEL_MANIFEST_URL" "$MERGED_DIR" << 'PY'
-import json, os, sys, urllib.request
+import json, os, subprocess, sys, time, urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 manifest_url, dst = sys.argv[1], sys.argv[2]
-manifest = json.loads(urllib.request.urlopen(manifest_url, timeout=30).read().decode("utf-8"))
+req = urllib.request.Request(manifest_url, headers={"User-Agent": "anylife-vllm/1.0"})
+manifest = json.loads(urllib.request.urlopen(req, timeout=30).read().decode("utf-8"))
 items = list(manifest.items())
+t0 = time.monotonic()
 
 def dl(pair):
     name, url = pair
@@ -28,12 +30,16 @@ def dl(pair):
     if os.path.exists(out) and os.path.getsize(out) > 0:
         return
     tmp = out + ".part"
-    urllib.request.urlretrieve(url, tmp)
+    subprocess.run(
+        ["curl", "-fsSL", "--retry", "3", "--retry-delay", "2", "--connect-timeout", "20", "-o", tmp, url],
+        check=True,
+    )
     os.replace(tmp, out)
+    print(f"Downloaded {name} ({os.path.getsize(out) / 1e6:.1f} MB)", flush=True)
 
 with ThreadPoolExecutor(max_workers=4) as ex:
     list(ex.map(dl, items))
-print(f"Merged model ready in {dst} ({len(items)} files)", flush=True)
+print(f"Merged model ready in {dst} ({len(items)} files in {time.monotonic() - t0:.1f}s)", flush=True)
 PY
   MODEL_ID="$MERGED_DIR"
   SERVED_NAME="${SERVED_NAME:-ecriture}"
