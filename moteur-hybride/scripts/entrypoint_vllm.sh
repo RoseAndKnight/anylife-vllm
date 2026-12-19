@@ -2,15 +2,51 @@
 set -euo pipefail
 
 MODEL_ID="${ANYLIFE_TRONC_MODELE:-Qwen/Qwen3.5-9B}"
+SERVED_NAME="${ANYLIFE_SERVED_MODEL_NAME:-}"
 PORT="${PORT:-8090}"
 USE_FP8="${ANYLIFE_FP8:-1}"
 
 LORA_ARGS=()
-if [ -n "${ANYLIFE_ALORA_PEFT_URL:-}" ]; then
+if [ -n "${ANYLIFE_MERGED_MODEL_MANIFEST_URL:-}" ]; then
+  # Modèle BF16 déjà fusionné (Qwen3.5-9B + LoRA ecriture) : zéro conflit d'échelles BF16/FP8 dans vLLM
+  MERGED_DIR="/tmp/merged_model"
+  if [ -d "/workspace" ] && [ -w "/workspace" ]; then
+    MERGED_DIR="/workspace/models/qwen35-9b-ecriture-bf16"
+  fi
+  mkdir -p "$MERGED_DIR"
+  python3 - "$ANYLIFE_MERGED_MODEL_MANIFEST_URL" "$MERGED_DIR" << 'PY'
+import json, os, sys, urllib.request
+from concurrent.futures import ThreadPoolExecutor
+
+manifest_url, dst = sys.argv[1], sys.argv[2]
+manifest = json.loads(urllib.request.urlopen(manifest_url, timeout=30).read().decode("utf-8"))
+items = list(manifest.items())
+
+def dl(pair):
+    name, url = pair
+    out = os.path.join(dst, name)
+    if os.path.exists(out) and os.path.getsize(out) > 0:
+        return
+    tmp = out + ".part"
+    urllib.request.urlretrieve(url, tmp)
+    os.replace(tmp, out)
+
+with ThreadPoolExecutor(max_workers=4) as ex:
+    list(ex.map(dl, items))
+print(f"Merged model ready in {dst} ({len(items)} files)", flush=True)
+PY
+  MODEL_ID="$MERGED_DIR"
+  SERVED_NAME="${SERVED_NAME:-ecriture}"
+elif [ -n "${ANYLIFE_ALORA_PEFT_URL:-}" ]; then
   mkdir -p /tmp/alora_peft
   curl -fsSL "$ANYLIFE_ALORA_PEFT_URL" -o /tmp/alora_peft.tar.gz
   tar -xzf /tmp/alora_peft.tar.gz -C /tmp/alora_peft
   LORA_ARGS=(--enable-lora --max-loras 2 --max-lora-rank 32 --lora-modules ecriture=/tmp/alora_peft)
+fi
+
+SERVED_ARGS=()
+if [ -n "$SERVED_NAME" ]; then
+  SERVED_ARGS=(--served-model-name "$SERVED_NAME")
 fi
 
 QUANT_ARGS=(--dtype bfloat16)
@@ -18,7 +54,13 @@ if [ "$USE_FP8" = "1" ]; then
   QUANT_ARGS=(--quantization fp8 --kv-cache-dtype fp8)
 fi
 
+AUTH_ARGS=()
+if [ -n "${ANYLIFE_GPU_INTERNAL_TOKEN:-}" ]; then
+  AUTH_ARGS=(--api-key "${ANYLIFE_GPU_INTERNAL_TOKEN}")
+fi
+
 exec vllm serve "$MODEL_ID" \
+  "${SERVED_ARGS[@]}" \
   --host 0.0.0.0 --port "$PORT" \
   --tensor-parallel-size 1 \
   "${QUANT_ARGS[@]}" \
@@ -26,4 +68,5 @@ exec vllm serve "$MODEL_ID" \
   --enable-prefix-caching \
   --max-model-len 16384 \
   --gpu-memory-utilization 0.88 \
+  "${AUTH_ARGS[@]}" \
   "${LORA_ARGS[@]}"
